@@ -102,6 +102,7 @@ async function processSpotifyLikes(env) {
       console.log(
         '[DEBUG] LLM data unavailable. Retrying on next cron run.',
       );
+      await sendGeminiUnavailableMessage(env);
       return;
     }
 
@@ -306,6 +307,60 @@ function escapeHtml(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+const JOKES_OF_THE_DAY = [
+  'Чому гітаристи завжди спокійні? Бо вміють тримати себе в струнах.',
+  '— Ти слухаєш класичну музику?\n— Тільки коли чекаю на оператора в банку.',
+  'Джаз — це коли ти граєш неправильну ноту, але повторюєш її тричі, щоб усі подумали, що так і задумано.',
+  'Барабанщик — найкращий друг музиканта. Особливо коли не забуває рахувати до чотирьох.',
+  '— Який у тебе улюблений музичний інструмент?\n— Холодильник о 2-й ночі.',
+  'Програміст заходить у магазин музичних інструментів і питає: «А у вас є синтезатор з підтримкою Ctrl+Z?»',
+  'Справжній меломан — це той, хто чує улюблену пісню в шумі пральної машини й починає підспівувати.',
+  '— Чому ти додав цю пісню в «Улюблені»?\n— Бо вона триває рівно стільки, скільки заварюється кава.',
+  'Урок сольфеджіо: єдине місце, де фальшивити можна лише з розумним виглядом.',
+  'Коли ШІ бере вихідний, навіть плейлист вирішує послухати тишу.',
+  'Басист прийшов на репетицію вчасно — але переплутав день тижня.',
+  '— Скільки музикантів потрібно, щоб замінити лампочку?\n— Один, але ще п’ятеро скажуть, що зробили б це з кращим звучанням.',
+  'Найкращий звук у світі — це коли у навушниках нарешті збігається настрій і погода за вікном.',
+  'Алгоритм рекомендацій: «Бачу, ти послухав один трек. Ось тобі 40 годин того самого».',
+  'Музика лікує душу, а випадковий жарт рятує вечір, коли сервери впали.',
+];
+
+async function sendGeminiUnavailableMessage(env) {
+  const joke =
+    JOKES_OF_THE_DAY[Math.floor(Math.random() * JOKES_OF_THE_DAY.length)];
+
+  const text = [
+    '<b>⚠️ Gemini API сьогодні недоступний</b>',
+    'Після 3 спроб не вдалося отримати опис артистів. Трек не втрачено — спробую ще раз наступного разу.',
+    '',
+    `<b>🎭 Жарт дня:</b>\n${escapeHtml(joke)}`,
+  ].join('\n');
+
+  const res = await fetch(
+    `https://api.telegram.org/bot${env.TG_BOT_TOKEN}/sendMessage`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: env.TG_CHAT_ID,
+        text,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      }),
+    },
+  );
+
+  const tgData = await res.json();
+  if (!res.ok || !tgData.ok) {
+    console.error(
+      '[DEBUG] Telegram Unavailable Message Error:',
+      JSON.stringify(tgData),
+    );
+  } else {
+    console.log('[DEBUG] Gemini unavailable joke message sent successfully!');
+  }
 }
 
 async function sendMainTrackMessage(
