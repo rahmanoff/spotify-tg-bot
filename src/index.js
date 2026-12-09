@@ -210,6 +210,12 @@ async function getArtistData(artistId, token) {
   }
 }
 
+const GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+];
+
 async function getLLMData(artistsNames, apiKey) {
   if (!apiKey) {
     console.error('[DEBUG] GEMINI_API_KEY is missing!');
@@ -234,66 +240,76 @@ async function getLLMData(artistsNames, apiKey) {
   ]
 }`;
 
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      console.log(
-        `[DEBUG] Calling Gemini API (gemini-3.5-flash-lite), attempt ${attempt}/3`,
-      );
+  const maxAttemptsPerModel = 2;
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 25000);
-
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              response_mime_type: 'application/json',
-            },
-          }),
-          signal: controller.signal,
-        },
-      );
-      clearTimeout(timeoutId);
-
-      const textData = await res.text();
-      let data;
+  for (const model of GEMINI_MODELS) {
+    for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
       try {
-        data = JSON.parse(textData);
-      } catch (parseErr) {
-        throw new Error(
-          `Non-JSON response received: ${textData.substring(0, 100)}`,
+        console.log(
+          `[DEBUG] Calling Gemini API (${model}), attempt ${attempt}/${maxAttemptsPerModel}`,
         );
-      }
 
-      if (res.ok) {
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (text) {
-          const parsed = JSON.parse(text);
-          if (parsed.artists_info) {
-            console.log(
-              `[DEBUG] Gemini call successful on attempt ${attempt}!`,
-            );
-            return parsed.artists_info;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 25000);
+
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: {
+                response_mime_type: 'application/json',
+              },
+            }),
+            signal: controller.signal,
+          },
+        );
+        clearTimeout(timeoutId);
+
+        const textData = await res.text();
+        let data;
+        try {
+          data = JSON.parse(textData);
+        } catch (parseErr) {
+          throw new Error(
+            `Non-JSON response received: ${textData.substring(0, 100)}`,
+          );
+        }
+
+        if (res.ok) {
+          const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (text) {
+            const parsed = JSON.parse(text);
+            if (parsed.artists_info) {
+              console.log(
+                `[DEBUG] Gemini call successful (${model}) on attempt ${attempt}!`,
+              );
+              return parsed.artists_info;
+            }
+          }
+        } else {
+          console.error(
+            `[DEBUG] Gemini Error (${model}, Attempt ${attempt}):`,
+            JSON.stringify(data),
+          );
+          if (res.status === 400 || res.status === 404) {
+            break;
+          }
+          if (
+            (res.status === 503 || res.status === 429) &&
+            attempt < maxAttemptsPerModel
+          ) {
+            await new Promise((r) => setTimeout(r, 2000 * attempt));
           }
         }
-      } else {
+      } catch (e) {
         console.error(
-          `[DEBUG] Gemini Error (Attempt ${attempt}):`,
-          JSON.stringify(data),
+          `[DEBUG] Gemini Exception (${model}, Attempt ${attempt}):`,
+          e.message || e,
         );
-        if (res.status === 503 || res.status === 429) {
-          await new Promise((r) => setTimeout(r, 2000 * attempt));
-        }
       }
-    } catch (e) {
-      console.error(
-        `[DEBUG] Gemini Exception (Attempt ${attempt}):`,
-        e.message || e,
-      );
     }
   }
 
