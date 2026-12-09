@@ -433,10 +433,10 @@ async function sendMainTrackMessage(
 
 async function handleCallbackQuery(env, callbackQuery) {
   const data = callbackQuery.data;
-  if (!data.startsWith('details_')) return;
+  if (!data || !data.startsWith('details_')) return;
 
   const trackId = data.replace('details_', '');
-  const storedDataStr = await env.KV.get(`track_data_${trackId}`);
+  const chatId = callbackQuery.message.chat.id;
 
   await fetch(
     `https://api.telegram.org/bot${env.TG_BOT_TOKEN}/answerCallbackQuery`,
@@ -450,40 +450,72 @@ async function handleCallbackQuery(env, callbackQuery) {
     },
   );
 
-  if (!storedDataStr) {
-    await fetch(
-      `https://api.telegram.org/bot${env.TG_BOT_TOKEN}/sendMessage`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: callbackQuery.message.chat.id,
-          text: "Вибачте, дані про цей трек застаріли або не знайдені в пам'яті.",
-          parse_mode: 'HTML',
-        }),
-      },
-    );
-    return;
-  }
+  try {
+    const accessToken = await refreshSpotifyToken(env);
+    const storedDataStr = await env.KV.get(`track_data_${trackId}`);
 
-  const { artists, artistsObjects, accessToken } =
-    JSON.parse(storedDataStr);
+    let artists;
+    let artistsObjects;
 
-  for (let i = 0; i < artists.length; i++) {
-    const artistInfo = artists[i];
-    const artistObj = artistsObjects[i];
+    if (storedDataStr) {
+      const parsed = JSON.parse(storedDataStr);
+      artists = parsed.artists;
+      artistsObjects = parsed.artistsObjects;
+    } else {
+      console.log(
+        `[DEBUG] Cache miss for ${trackId}. Fetching track and artist info on demand.`,
+      );
+      const track = await spotifyFetch(
+        `https://api.spotify.com/v1/tracks/${trackId}`,
+        accessToken,
+      );
+      artistsObjects = track?.artists || [];
+      const artistsNames = artistsObjects.map((a) => a.name);
+      artists =
+        artistsNames.length > 0
+          ? await getLLMData(artistsNames, env.GEMINI_API_KEY)
+          : null;
 
-    const fullArtistData = artistObj?.id
-      ? await getArtistData(artistObj.id, accessToken)
-      : null;
-    const photoUrl = fullArtistData?.images?.[0]?.url || null;
-    const spotifyArtistUrl =
-      fullArtistData?.external_urls?.spotify || '#';
-    const genres = fullArtistData?.genres?.length
-      ? fullArtistData.genres.join(', ')
-      : 'не вказано';
+      if (artists && artists.length > 0) {
+        await env.KV.put(
+          `track_data_${trackId}`,
+          JSON.stringify({ artists, artistsObjects }),
+          { expirationTtl: 86400 },
+        );
+      }
+    }
 
-    const text = `
+    if (!artists || artists.length === 0) {
+      await fetch(
+        `https://api.telegram.org/bot${env.TG_BOT_TOKEN}/sendMessage`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: 'Вибачте, не вдалося завантажити інформацію про артистів. Спробуйте пізніше.',
+            parse_mode: 'HTML',
+          }),
+        },
+      );
+      return;
+    }
+
+    for (let i = 0; i < artists.length; i++) {
+      const artistInfo = artists[i];
+      const artistObj = artistsObjects[i];
+
+      const fullArtistData = artistObj?.id
+        ? await getArtistData(artistObj.id, accessToken)
+        : null;
+      const photoUrl = fullArtistData?.images?.[0]?.url || null;
+      const spotifyArtistUrl =
+        fullArtistData?.external_urls?.spotify || '#';
+      const genres = fullArtistData?.genres?.length
+        ? fullArtistData.genres.join(', ')
+        : 'не вказано';
+
+      const text = `
 <b>👤 <a href="${spotifyArtistUrl}">${escapeHtml(artistInfo.name)}</a></b>
 
 <b>Жанри:</b> ${escapeHtml(genres)}
@@ -492,28 +524,43 @@ ${escapeHtml(artistInfo.bio)}
 
 🏆 Найпопулярніший трек: <i>${escapeHtml(artistInfo.top_track)}</i>
 💿 Найпопулярніший альбом: <i>${escapeHtml(artistInfo.top_album)}</i>
-    `.trim();
+      `.trim();
 
-    const endpoint = photoUrl ? 'sendPhoto' : 'sendMessage';
-    const payload = {
-      chat_id: callbackQuery.message.chat.id,
-      parse_mode: 'HTML',
-    };
+      const endpoint = photoUrl ? 'sendPhoto' : 'sendMessage';
+      const payload = {
+        chat_id: chatId,
+        parse_mode: 'HTML',
+      };
 
-    if (photoUrl) {
-      payload.photo = photoUrl;
-      payload.caption = text;
-    } else {
-      payload.text = text;
-      payload.disable_web_page_preview = true;
+      if (photoUrl) {
+        payload.photo = photoUrl;
+        payload.caption = text;
+      } else {
+        payload.text = text;
+        payload.disable_web_page_preview = true;
+      }
+
+      await fetch(
+        `https://api.telegram.org/bot${env.TG_BOT_TOKEN}/${endpoint}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+      );
     }
-
+  } catch (error) {
+    console.error('[DEBUG] Error in handleCallbackQuery:', error);
     await fetch(
-      `https://api.telegram.org/bot${env.TG_BOT_TOKEN}/${endpoint}`,
+      `https://api.telegram.org/bot${env.TG_BOT_TOKEN}/sendMessage`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: 'Вибачте, сталася помилка під час завантаження інформації про артистів.',
+          parse_mode: 'HTML',
+        }),
       },
     );
   }
