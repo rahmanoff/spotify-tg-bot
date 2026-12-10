@@ -32,7 +32,7 @@ async function processSpotifyLikes(env) {
     const accessToken = await refreshSpotifyToken(env);
 
     const tracksRes = await spotifyFetch(
-      'https://api.spotify.com/v1/me/tracks?limit=10',
+      'https://api.spotify.com/v1/me/tracks?limit=50',
       accessToken,
     );
     if (
