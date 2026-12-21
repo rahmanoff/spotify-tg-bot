@@ -136,7 +136,7 @@ Create the `src/index.js` file and populate it with the core worker script. It h
 - [x] **🤖 Gemini Model Fallback Chain:** Fall back across `gemini-3.5-flash-lite` → `gemini-2.5-flash-lite` → `gemini-2.5-flash` on errors.
 - [x] **📈 Larger Spotify Fetch Buffer:** Increased `/v1/me/tracks` window from `limit=10` to `limit=50`.
 - [x] **📜 Story Behind the Track:** Inline button on each track card to fetch the story, meaning, recording context, and interesting facts behind the specific track or album.
-- [ ] **📊 Weekly Sunday Digest:** Scheduled Sunday recap summarizing the tracks liked during the week, dominant genres, mood/vibe, and a quick playlist overview.
+- [x] **📊 Weekly Sunday Digest:** Scheduled Sunday recap summarizing the tracks liked during the week, dominant genres, mood/vibe, and a quick playlist overview.
 
 ---
 

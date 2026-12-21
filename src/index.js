@@ -1,5 +1,9 @@
 export default {
   async scheduled(event, env, ctx) {
+    if (event?.cron === '0 17 * * 0') {
+      await sendWeeklyDigest(env);
+      return;
+    }
     await processSpotifyLikes(env);
   },
 
@@ -210,6 +214,21 @@ async function getArtistData(artistId, token) {
   }
 }
 
+async function getArtistsBatch(artistIds, token) {
+  const uniqueIds = [...new Set(artistIds.filter(Boolean))].slice(0, 50);
+  if (uniqueIds.length === 0) return [];
+  try {
+    const data = await spotifyFetch(
+      `https://api.spotify.com/v1/artists?ids=${uniqueIds.join(',')}`,
+      token,
+    );
+    return data?.artists || [];
+  } catch (e) {
+    console.error('[DEBUG] Failed to fetch batch artist data:', e);
+    return [];
+  }
+}
+
 const GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-2.5-flash-lite',
@@ -338,6 +357,119 @@ async function getTrackStoryData(
   const parsed = await callGeminiJson(prompt, apiKey);
   if (!parsed?.meaning || !parsed?.context) return null;
   return parsed;
+}
+
+async function getWeeklyDigestSummary(trackLines, topGenres, apiKey) {
+  const prompt = `Ось список музичних треків, які користувач додав до улюблених за останній тиждень:
+${trackLines.join('\n')}
+
+Найчастіші жанри: ${topGenres.length ? topGenres.join(', ') : 'різноманітні'}.
+
+Склади короткий підсумок тижня українською мовою СУВОРО у форматі JSON:
+{
+  "vibe": "Загальний настрій та музичний вайб тижня (1-2 речення).",
+  "highlight": "Коротка нотатка про найцікавіший трек або поєднання стилів цього тижня (1 речення)."
+}`;
+
+  const parsed = await callGeminiJson(prompt, apiKey);
+  if (!parsed?.vibe) return null;
+  return parsed;
+}
+
+async function sendWeeklyDigest(env) {
+  const todayKey = `weekly_digest_${new Date().toISOString().slice(0, 10)}`;
+  const alreadySent = await env.KV.get(todayKey);
+  if (alreadySent) {
+    console.log(`[DEBUG] Weekly digest already sent for ${todayKey}.`);
+    return;
+  }
+
+  try {
+    const accessToken = await refreshSpotifyToken(env);
+    const tracksRes = await spotifyFetch(
+      'https://api.spotify.com/v1/me/tracks?limit=50',
+      accessToken,
+    );
+
+    const cutoffMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const weeklyItems = (tracksRes?.items || []).filter(
+      (item) => new Date(item.added_at).getTime() >= cutoffMs,
+    );
+
+    if (weeklyItems.length === 0) {
+      console.log('[DEBUG] No liked tracks in the last 7 days. Skipping weekly digest.');
+      return;
+    }
+
+    const artistIds = weeklyItems.flatMap((item) =>
+      (item.track?.artists || []).map((a) => a.id),
+    );
+    const artistsData = await getArtistsBatch(artistIds, accessToken);
+
+    const genreCounts = new Map();
+    for (const artist of artistsData) {
+      for (const genre of artist?.genres || []) {
+        genreCounts.set(genre, (genreCounts.get(genre) || 0) + 1);
+      }
+    }
+    const topGenres = [...genreCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([genre]) => genre);
+
+    const trackLines = weeklyItems.map((item) => {
+      const t = item.track;
+      const artists = (t?.artists || []).map((a) => a.name).join(', ');
+      return `${artists} — ${t?.name}`;
+    });
+
+    const summary = await getWeeklyDigestSummary(
+      trackLines,
+      topGenres,
+      env.GEMINI_API_KEY,
+    );
+
+    const maxDisplayed = 15;
+    const listLines = weeklyItems.slice(0, maxDisplayed).map((item, idx) => {
+      const t = item.track;
+      const artists = (t?.artists || [])
+        .map((a) => escapeHtml(a.name))
+        .join(', ');
+      const title = escapeHtml(t?.name || '');
+      const url = t?.external_urls?.spotify || '#';
+      return `${idx + 1}. <a href="${url}">${artists} — ${title}</a>`;
+    });
+    if (weeklyItems.length > maxDisplayed) {
+      listLines.push(
+        `<i>…та ще ${weeklyItems.length - maxDisplayed} треків</i>`,
+      );
+    }
+
+    const parts = [
+      '<b>📊 Тижневий музичний дайджест</b>',
+      `<i>За останні 7 днів додано треків: ${weeklyItems.length}</i>`,
+    ];
+
+    if (summary?.vibe) {
+      parts.push('', `<b>🎧 Настрій тижня:</b>\n${escapeHtml(summary.vibe)}`);
+    }
+    if (topGenres.length > 0) {
+      parts.push(
+        '',
+        `<b>🏷 Топ жанри:</b> ${escapeHtml(topGenres.join(', '))}`,
+      );
+    }
+    parts.push('', '<b>🎵 Треки тижня:</b>', ...listLines);
+    if (summary?.highlight) {
+      parts.push('', `💡 <i>${escapeHtml(summary.highlight)}</i>`);
+    }
+
+    await sendTelegramText(env, env.TG_CHAT_ID, parts.join('\n'));
+    await env.KV.put(todayKey, '1', { expirationTtl: 8 * 86400 });
+    console.log(`[DEBUG] Weekly digest sent for ${todayKey}!`);
+  } catch (error) {
+    console.error('[DEBUG] Error in sendWeeklyDigest:', error);
+  }
 }
 
 function escapeHtml(str) {
