@@ -127,5 +127,12 @@ Create the `src/index.js` file and populate it with the core worker script. It h
 
 ---
 
+## 🗺 Roadmap
+
+- [ ] **📜 Story Behind the Track:** Inline button on each track card to fetch the story, meaning, recording context, and interesting facts behind the specific track or album.
+- [ ] **📊 Weekly Sunday Digest:** Scheduled Sunday recap summarizing the tracks liked during the week, dominant genres, mood/vibe, and a quick playlist overview.
+
+---
+
 ## 📄 License
 This project is open-source under the MIT License. Feel free to use and adapt it!

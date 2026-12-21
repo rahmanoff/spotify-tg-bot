@@ -216,29 +216,11 @@ const GEMINI_MODELS = [
   'gemini-2.5-flash',
 ];
 
-async function getLLMData(artistsNames, apiKey) {
+async function callGeminiJson(prompt, apiKey) {
   if (!apiKey) {
     console.error('[DEBUG] GEMINI_API_KEY is missing!');
     return null;
   }
-
-  const prompt = `Проаналізуй музичних артистів: ${artistsNames.join(', ')}.
-Для кожного надай:
-1. Повна біографія (стиль, історія, чим відомі - 1-2 абзаци).
-2. Найпопулярніший трек.
-3. Найпопулярний альбом.
-
-Дай відповідь СУВОРО у форматі JSON:
-{
-  "artists_info": [
-    {
-      "name": "Ім'я",
-      "bio": "опис...",
-      "top_track": "Трек",
-      "top_album": "Альбом"
-    }
-  ]
-}`;
 
   const maxAttemptsPerModel = 2;
 
@@ -281,13 +263,10 @@ async function getLLMData(artistsNames, apiKey) {
         if (res.ok) {
           const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
           if (text) {
-            const parsed = JSON.parse(text);
-            if (parsed.artists_info) {
-              console.log(
-                `[DEBUG] Gemini call successful (${model}) on attempt ${attempt}!`,
-              );
-              return parsed.artists_info;
-            }
+            console.log(
+              `[DEBUG] Gemini call successful (${model}) on attempt ${attempt}!`,
+            );
+            return JSON.parse(text);
           }
         } else {
           console.error(
@@ -314,6 +293,51 @@ async function getLLMData(artistsNames, apiKey) {
   }
 
   return null;
+}
+
+async function getLLMData(artistsNames, apiKey) {
+  const prompt = `Проаналізуй музичних артистів: ${artistsNames.join(', ')}.
+Для кожного надай:
+1. Повна біографія (стиль, історія, чим відомі - 1-2 абзаци).
+2. Найпопулярніший трек.
+3. Найпопулярний альбом.
+
+Дай відповідь СУВОРО у форматі JSON:
+{
+  "artists_info": [
+    {
+      "name": "Ім'я",
+      "bio": "опис...",
+      "top_track": "Трек",
+      "top_album": "Альбом"
+    }
+  ]
+}`;
+
+  const parsed = await callGeminiJson(prompt, apiKey);
+  return parsed?.artists_info || null;
+}
+
+async function getTrackStoryData(
+  trackName,
+  artistsNames,
+  albumName,
+  year,
+  apiKey,
+) {
+  const prompt = `Розкажи історію створення та контекст музичного треку "${trackName}" від ${artistsNames.join(', ')} (альбом: ${albumName}, рік: ${year}).
+Якщо про конкретний трек мало публічних фактів, поясни контекст альбому, звучання, жанру та стилю релізу, не вигадуючи неіснуючих фактів.
+
+Дай відповідь українською мовою СУВОРО у форматі JSON:
+{
+  "meaning": "Про що трек, настрій або тема (2-3 речення).",
+  "context": "Історія створення, запису, альбому або цікаві факти (1-2 абзаци).",
+  "highlights": "Один цікавий факт про продакшн, колаборацію або реліз (1 речення)."
+}`;
+
+  const parsed = await callGeminiJson(prompt, apiKey);
+  if (!parsed?.meaning || !parsed?.context) return null;
+  return parsed;
 }
 
 function escapeHtml(str) {
@@ -409,6 +433,12 @@ async function sendMainTrackMessage(
           callback_data: `details_${trackId}`,
         },
       ],
+      [
+        {
+          text: '📜 Історія треку',
+          callback_data: `story_${trackId}`,
+        },
+      ],
     ],
   };
 
@@ -447,11 +477,102 @@ async function sendMainTrackMessage(
   }
 }
 
+async function sendTelegramText(env, chatId, text) {
+  await fetch(
+    `https://api.telegram.org/bot${env.TG_BOT_TOKEN}/sendMessage`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      }),
+    },
+  );
+}
+
+async function handleTrackStoryCallback(env, chatId, trackId) {
+  const storyCacheKey = `track_story_${trackId}`;
+  const cachedStr = await env.KV.get(storyCacheKey);
+
+  let payload;
+  if (cachedStr) {
+    payload = JSON.parse(cachedStr);
+  } else {
+    const accessToken = await refreshSpotifyToken(env);
+    const track = await spotifyFetch(
+      `https://api.spotify.com/v1/tracks/${trackId}`,
+      accessToken,
+    );
+    const trackName = track?.name;
+    const artistsNames = (track?.artists || []).map((a) => a.name);
+    const albumName =
+      track?.album?.album_type === 'single'
+        ? 'сінгл'
+        : track?.album?.name || 'невідомо';
+    const year = track?.album?.release_date
+      ? track.album.release_date.substring(0, 4)
+      : 'невідомо';
+    const spotifyUrl = track?.external_urls?.spotify || '#';
+
+    const story =
+      trackName && artistsNames.length > 0
+        ? await getTrackStoryData(
+            trackName,
+            artistsNames,
+            albumName,
+            year,
+            env.GEMINI_API_KEY,
+          )
+        : null;
+
+    if (!story) {
+      await sendTelegramText(
+        env,
+        chatId,
+        'Вибачте, не вдалося завантажити історію треку. Спробуйте пізніше.',
+      );
+      return;
+    }
+
+    payload = {
+      trackName,
+      artistsNames,
+      spotifyUrl,
+      story,
+    };
+    await env.KV.put(storyCacheKey, JSON.stringify(payload), {
+      expirationTtl: 86400,
+    });
+  }
+
+  const { trackName, artistsNames, spotifyUrl, story } = payload;
+  const artistsStr = artistsNames.map((n) => escapeHtml(n)).join(', ');
+  const parts = [
+    `<b>📜 <a href="${spotifyUrl}">${artistsStr} — ${escapeHtml(trackName)}</a></b>`,
+    '',
+    `<b>Про що трек:</b>\n${escapeHtml(story.meaning)}`,
+    '',
+    `<b>Історія та контекст:</b>\n${escapeHtml(story.context)}`,
+  ];
+  if (story.highlights) {
+    parts.push('', `💡 <i>${escapeHtml(story.highlights)}</i>`);
+  }
+
+  await sendTelegramText(env, chatId, parts.join('\n'));
+}
+
 async function handleCallbackQuery(env, callbackQuery) {
   const data = callbackQuery.data;
-  if (!data || !data.startsWith('details_')) return;
+  if (!data) return;
 
-  const trackId = data.replace('details_', '');
+  const isDetails = data.startsWith('details_');
+  const isStory = data.startsWith('story_');
+  if (!isDetails && !isStory) return;
+
+  const trackId = data.replace(/^(details|story)_/, '');
   const chatId = callbackQuery.message.chat.id;
 
   await fetch(
@@ -461,12 +582,19 @@ async function handleCallbackQuery(env, callbackQuery) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         callback_query_id: callbackQuery.id,
-        text: 'Завантажую інформацію...',
+        text: isStory
+          ? 'Завантажую історію треку...'
+          : 'Завантажую інформацію...',
       }),
     },
   );
 
   try {
+    if (isStory) {
+      await handleTrackStoryCallback(env, chatId, trackId);
+      return;
+    }
+
     const accessToken = await refreshSpotifyToken(env);
     const storedDataStr = await env.KV.get(`track_data_${trackId}`);
 
