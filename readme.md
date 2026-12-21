@@ -137,6 +137,7 @@ Create the `src/index.js` file and populate it with the core worker script. It h
 - [x] **📈 Larger Spotify Fetch Buffer:** Increased `/v1/me/tracks` window from `limit=10` to `limit=50`.
 - [x] **📜 Story Behind the Track:** Inline button on each track card to fetch the story, meaning, recording context, and interesting facts behind the specific track or album.
 - [x] **📊 Weekly Sunday Digest:** Scheduled Sunday recap summarizing the tracks liked during the week, dominant genres, mood/vibe, and a quick playlist overview.
+- [x] **🕰 Throwback from Liked Songs:** When there are no new likes in the queue, picks the next-oldest track from the Liked Songs archive (`throwback_count` in KV) and posts it with a `🕰 З архіву улюблених` badge.
 
 ---
 

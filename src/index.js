@@ -65,7 +65,7 @@ async function processSpotifyLikes(env) {
 
     const items = tracksRes.items.reverse();
 
-    const targetItem = items.find((item) => {
+    let targetItem = items.find((item) => {
       return (
         item.added_at > state.ts ||
         (item.added_at === state.ts &&
@@ -73,11 +73,25 @@ async function processSpotifyLikes(env) {
       );
     });
 
+    let isThrowback = false;
+    let nextThrowbackCount = null;
+
     if (!targetItem) {
       console.log(
-        '[DEBUG] No new tracks found (compared to KV state TS).',
+        '[DEBUG] No new tracks found (compared to KV state TS). Fetching oldest throwback track.',
       );
-      return;
+      const throwback = await getOldestThrowbackItem(
+        env,
+        accessToken,
+        tracksRes.total,
+      );
+      if (!throwback?.item) {
+        console.log('[DEBUG] No throwback track available.');
+        return;
+      }
+      targetItem = throwback.item;
+      nextThrowbackCount = throwback.nextThrowbackCount;
+      isThrowback = true;
     }
 
     const track = targetItem.track;
@@ -130,23 +144,51 @@ async function processSpotifyLikes(env) {
       track.external_urls?.spotify,
       trackCoverUrl,
       track.id,
+      isThrowback ? { throwbackAddedAt: addedAt } : {},
     );
 
-    if (addedAt === state.ts) {
-      state.ids.push(track.id);
+    if (isThrowback) {
+      await env.KV.put('throwback_count', String(nextThrowbackCount));
+      console.log(
+        `[DEBUG] Throwback track sent. Updated throwback_count to ${nextThrowbackCount}`,
+      );
     } else {
-      state.ts = addedAt;
-      state.ids = [track.id];
+      if (addedAt === state.ts) {
+        state.ids.push(track.id);
+      } else {
+        state.ts = addedAt;
+        state.ids = [track.id];
+      }
+      await env.KV.put('spotify_state', JSON.stringify(state));
+      console.log(
+        `[DEBUG] Successfully processed and updated KV state to TS: ${state.ts}`,
+      );
     }
-    await env.KV.put('spotify_state', JSON.stringify(state));
-    console.log(
-      `[DEBUG] Successfully processed and updated KV state to TS: ${state.ts}`,
-    );
   } catch (error) {
     console.error('Error in processSpotifyLikes:', error);
   } finally {
     await env.KV.delete('sync_lock');
   }
+}
+
+async function getOldestThrowbackItem(env, accessToken, total) {
+  if (!total || total <= 0) return null;
+
+  const rawCount = await env.KV.get('throwback_count');
+  const parsedCount = rawCount ? parseInt(rawCount, 10) : 0;
+  const throwbackCount =
+    Number.isFinite(parsedCount) && parsedCount >= 0 ? parsedCount : 0;
+  const offset = Math.max(0, total - 1 - throwbackCount);
+
+  const res = await spotifyFetch(
+    `https://api.spotify.com/v1/me/tracks?limit=1&offset=${offset}`,
+    accessToken,
+  );
+  const item = res?.items?.[0] || null;
+  if (!item) return null;
+
+  const nextThrowbackCount = throwbackCount + 1 >= total ? 0 : throwbackCount + 1;
+  return { item, nextThrowbackCount };
 }
 
 async function refreshSpotifyToken(env) {
@@ -544,18 +586,27 @@ async function sendMainTrackMessage(
   spotifyUrl,
   coverUrl,
   trackId,
+  options = {},
 ) {
   const artistsList = artistsNames
     .map((name) => escapeHtml(name))
     .join(', ');
 
-  const text = `
-<b>🎵 <a href="${spotifyUrl}">${artistsList} — ${escapeHtml(trackName)}</a></b>
-
-<b>Артисти:</b> ${artistsList}
-<b>Альбом:</b> ${escapeHtml(albumName)}
-<b>Рік:</b> ${escapeHtml(year)}
-  `.trim();
+  const lines = [];
+  if (options.throwbackAddedAt) {
+    lines.push('<b>🕰 З архіву улюблених</b>', '');
+  }
+  lines.push(
+    `<b>🎵 <a href="${spotifyUrl}">${artistsList} — ${escapeHtml(trackName)}</a></b>`,
+    '',
+    `<b>Артисти:</b> ${artistsList}`,
+    `<b>Альбом:</b> ${escapeHtml(albumName)}`,
+    `<b>Рік:</b> ${escapeHtml(year)}`,
+  );
+  if (options.throwbackAddedAt) {
+    lines.push(`<b>Додано:</b> ${escapeHtml(options.throwbackAddedAt.slice(0, 10))}`);
+  }
+  const text = lines.join('\n');
 
   const inlineKeyboard = {
     inline_keyboard: [
