@@ -1,6 +1,6 @@
 export default {
   async scheduled(event, env, ctx) {
-    if (event?.cron === '0 17 * * 0') {
+    if (event?.cron === '0 17 * * SUN') {
       await sendWeeklyDigest(env);
       return;
     }
